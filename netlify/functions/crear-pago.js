@@ -1,3 +1,4 @@
+
 const crypto = require("node:crypto");
 
 const {
@@ -8,6 +9,7 @@ const {
 } = require("./_shared");
 
 exports.handler = async function (event) {
+
   if (event.httpMethod !== "POST") {
     return responderJSON(405, {
       error: "Método no permitido"
@@ -20,6 +22,7 @@ exports.handler = async function (event) {
   let rechazoDefinitivo = false;
 
   try {
+
     const datos = JSON.parse(event.body || "{}");
 
     const regaloId = String(datos.regaloId || "").trim();
@@ -41,7 +44,10 @@ exports.handler = async function (event) {
       });
     }
 
+    // CONFIGURACIÓN DE SUPABASE Y FLOW
+
     supabase = getSupabase();
+
     const flow = getFlowConfig();
 
     const apiKey = flow.apiKey.trim();
@@ -58,6 +64,8 @@ exports.handler = async function (event) {
       apiKeyLength: apiKey.length,
       secretKeyLength: secretKey.length
     });
+
+    // CONSULTAR REGALO
 
     const { data: regalo, error: errorRegalo } =
       await supabase
@@ -81,6 +89,8 @@ exports.handler = async function (event) {
       });
     }
 
+    // VALIDAR MONTO
+
     const monto =
       regaloId === "regalo-especial"
         ? montoSolicitado
@@ -96,8 +106,12 @@ exports.handler = async function (event) {
       });
     }
 
+    // CREAR ORDEN
+
     commerceOrder =
       `${regaloId}-${crypto.randomUUID()}`;
+
+    // RESERVAR REGALO
 
     const { data: reservado, error: errorReserva } =
       await supabase.rpc("reserve_gift", {
@@ -108,6 +122,7 @@ exports.handler = async function (event) {
       });
 
     if (errorReserva) {
+
       console.error("Error reservando:", errorReserva);
 
       return responderJSON(500, {
@@ -123,6 +138,8 @@ exports.handler = async function (event) {
 
     reservaConfirmada = true;
 
+    // PREPARAR SOLICITUD A FLOW
+
     const params = {
       apiKey,
       commerceOrder,
@@ -137,6 +154,8 @@ exports.handler = async function (event) {
     };
 
     params.s = firmarFlow(params, secretKey);
+
+    // CREAR PAGO EN FLOW
 
     const respuesta = await fetch(
       `${apiUrl}/payment/create`,
@@ -156,28 +175,37 @@ exports.handler = async function (event) {
     let resultado;
 
     try {
+
       resultado = JSON.parse(textoRespuesta);
+
     } catch {
+
       console.error("Respuesta inválida de Flow:", {
         httpStatus: respuesta.status
       });
 
-      throw new Error("Flow devolvió una respuesta inválida.");
+      throw new Error(
+        "Flow devolvió una respuesta inválida."
+      );
     }
+
+    // COMPROBAR RESPUESTA DE FLOW
 
     if (
       !respuesta.ok ||
       !resultado.url ||
       !resultado.token
     ) {
+
       console.error("Detalle del error de Flow:", {
         httpStatus: respuesta.status,
         code: resultado.code,
         message: resultado.message
       });
 
-      // Liberar únicamente ante el rechazo explícito
-      // de autenticación que hemos identificado.
+      // Liberar únicamente ante un rechazo
+      // explícito de autenticación.
+
       if (
         respuesta.status === 401 &&
         Number(resultado.code) === 501 &&
@@ -196,6 +224,8 @@ exports.handler = async function (event) {
       );
     }
 
+    // GUARDAR TOKEN DE FLOW
+
     const { error: errorGuardar } = await supabase
       .from("gift_orders")
       .update({
@@ -206,6 +236,7 @@ exports.handler = async function (event) {
       .eq("status", "pending");
 
     if (errorGuardar) {
+
       console.error(
         "Pago creado, pero no se guardó su token:",
         errorGuardar
@@ -216,6 +247,8 @@ exports.handler = async function (event) {
           "No pudimos completar el registro del pago. Contacta a los novios antes de reintentar."
       });
     }
+
+    // REDIRIGIR AL PORTAL DE PAGO
 
     return responderJSON(200, {
       ok: true,
@@ -231,7 +264,10 @@ exports.handler = async function (event) {
     });
 
   } catch (error) {
+
     console.error("Error creando pago:", error);
+
+    // LIBERAR RESERVA ANTE RECHAZO DEFINITIVO
 
     if (
       commerceOrder &&
@@ -239,62 +275,54 @@ exports.handler = async function (event) {
       reservaConfirmada &&
       rechazoDefinitivo
     ) {
+
       try {
+
         const { data, error: errorLiberar } =
           await supabase.rpc("release_gift_order", {
             p_order: commerceOrder
           });
 
         if (errorLiberar || data === false) {
+
           console.error(
             "No se pudo liberar el regalo:",
             errorLiberar || "Liberación rechazada"
           );
+
         } else {
+
           console.log(
             "Solicitud de liberación ejecutada:",
             commerceOrder
           );
+
         }
 
       } catch (errorLiberacion) {
+
         console.error(
           "Error liberando reserva:",
           errorLiberacion
         );
+
       }
 
     } else if (commerceOrder && reservaConfirmada) {
+
       console.error(
         "Revisar orden pendiente:",
         commerceOrder
       );
+
     }
 
     return responderJSON(500, {
       error:
         "No se pudo iniciar el pago. Inténtalo más tarde."
     });
+
   }
+
 };
 
-  } catch (error) {
-    console.error("Error creando pago:", error);
-
-    // Solo liberamos automáticamente cuando
-    // no se ha confirmado la creación del pago.
-    // La conciliación de errores inciertos
-    // se realizará antes de producción.
-    if (commerceOrder && supabase) {
-      console.error(
-        "Revisar orden pendiente:",
-        commerceOrder
-      );
-    }
-
-    return responderJSON(500, {
-      error:
-        "No se pudo iniciar el pago. Inténtalo más tarde."
-    });
-  }
-};
